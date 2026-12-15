@@ -1,8 +1,12 @@
-swampVersion: 20261103.191618.0
+swampVersion: 20261215.021118.0
 initializedAt: "2026-11-04T22:19:48.103Z"
 repoId: aa31ca1c-fc98-4dde-8d3f-d0f685e96212
 tools:
   - codex
 defaultVault: default
 gitignoreManaged: true
-upgradedAt: "2026-11-04T23:02:23.330Z"
+upgradedAt: "2026-12-15T05:27:16.971Z"
+datastore:
+  type: filesystem
+  path: .swamp/commits
+  format: 3
