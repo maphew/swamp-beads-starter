@@ -1,0 +1,17 @@
+id: 0a5f432f-fed7-47df-b14c-547f99812319
+name: inspect-bootstrap
+inputs:
+  properties:
+    target: { type: string }
+  required: [target]
+jobs:
+  - name: preflight
+    steps:
+      - name: inspect
+        task:
+          type: behavior
+          behavior: bootstrap-inspection
+          methodName: inspect
+          inputs:
+            target: ${{ inputs.target }}
+version: 1

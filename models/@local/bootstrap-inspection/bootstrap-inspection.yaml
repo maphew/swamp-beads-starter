@@ -1,0 +1,8 @@
+type: '@local/bootstrap-inspection'
+typeVersion: 2026.12.16.1
+id: 573c21a1-1450-4ade-bc7c-760b776e02dc
+name: bootstrap-inspection
+version: 1
+tags: {}
+globalArguments: {}
+methods: {}

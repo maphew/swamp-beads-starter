@@ -74,6 +74,10 @@ Apply this before acting on either tool's generated block (swamp's sits above,
 beads' below). When they disagree, this section wins; when this section is
 silent, the managed blocks apply.
 
+Before the first Beads command in a fresh clone, follow the README's
+**Fresh clone** instructions. Verify the intended sync source and restore
+the local store first: even `bd ready` can create an empty database.
+
 1. **Task tracking: `bd`.** Every unit of work is a bead. `bd ready` to find
    work, `bd update <id> --claim` to take it, `bd close <id>` when done,
    `bd create` for follow-ups discovered mid-flight. Do **not** keep a

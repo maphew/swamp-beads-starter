@@ -13,9 +13,7 @@
 #   2. AGENTS.md                 (created only if missing)
 #   3. CLAUDE.md = @AGENTS.md    BEFORE bd init, or bd writes a duplicate block
 #   4. swamp repo init|upgrade   (--tool codex => managed block in AGENTS.md)
-#   4c. beads sync.remote        (repoint at this origin; a template copy would
-#                                 otherwise bootstrap the template's issues)
-#   5. bd init|setup             (clone with no DB gets `bd init`; block -> AGENTS.md)
+#   5. bd init|setup             (restore genuine clones first with bd bootstrap)
 #   6. normalize AGENTS.md       (strip duplicate "BEADS * SETUP" blocks)
 #   7. drop bd's extra CLI enrolments (.codex/, .cursor/) unless requested
 #   8. bd config set agent.profile
@@ -45,6 +43,7 @@
 #                       generates for every CLI it detects. Note that --tool codex
 #                       means "write instructions to AGENTS.md", not "I use codex".
 #   --no-git            do not run `git init` when there is no repo
+#   --allow-commit      allow bd init's implicit Git commit (new projects only)
 #   --dry-run           print what would run; change nothing
 #   -h, --help
 #
@@ -60,6 +59,7 @@ KEEP_CLI=0
 DO_UPGRADE=0
 DO_GIT=1
 DRY_RUN=0
+ALLOW_COMMIT=0
 
 say()  { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
@@ -88,6 +88,7 @@ while [[ $# -gt 0 ]]; do
     --keep-cli-enrolments) KEEP_CLI=1; shift ;;
     --upgrade) DO_UPGRADE=1; shift ;;
     --no-git)           DO_GIT=0; shift ;;
+    --allow-commit)     ALLOW_COMMIT=1; shift ;;
     --dry-run)          DRY_RUN=1; shift ;;
     -h|--help|help)     usage; exit 0 ;;
     *)                  die "unknown option '$1' (try --help)" ;;
@@ -134,51 +135,12 @@ append_include() {
 }
 
 
-# A tracked `.beads/config.yaml` can carry `sync.remote` for the repo it was
-# cloned FROM. Deriving a project from a template therefore inherits that URL,
-# and `bd init` happily bootstraps the template's issue history into the new
-# project. Reconcile it with this checkout's own origin before bd runs.
-reconcile_beads_sync() {
-  local cfg=".beads/config.yaml" want="" origin current tmp
-  [[ -f "$cfg" ]] || return 0
-  if origin="$(git remote get-url origin 2>/dev/null)"; then
-    want="git+${origin%.git}"
-  fi
-  current="$(awk '/^sync:[[:space:]]*$/ {f=1; next} f && /^[[:space:]]+remote:/ {gsub(/^[[:space:]]*remote:[[:space:]]*"?|"?[[:space:]]*$/, ""); print; exit}' "$cfg")"
-  # `bd` stores the URL with a trailing `.git`; the comparison should not care.
-  if [[ "${current%.git}" == "${want%.git}" ]]; then
-    say "  beads sync.remote matches this origin"
-    return 0
-  fi
-  say "  beads sync.remote is '${current:-<none>}', origin is '${want:-<none>}'"
-  if [[ "$want" == "" ]]; then
-    say "  no git origin — dropping sync.remote so bd cannot pull a foreign history"
-  else
-    say "  repointing sync.remote at this repo (a template/derived copy?)"
-  fi
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    say "  [dry-run] would rewrite .beads/config.yaml sync block"
-    return 0
-  fi
-  tmp="$(mktemp "$cfg.XXXXXX")"
-  # Drop the whole `sync:` block (key + indented children)...
-  awk 'BEGIN{skip=0}
-       /^sync:[[:space:]]*$/ {skip=1; next}
-       skip==1 && /^[[:space:]]/ {next}
-       {skip=0; print}' "$cfg" >"$tmp"
-  mv -f "$tmp" "$cfg"
-  # ...and re-add it only when there is an origin to sync with.
-  if [[ -n "$want" ]]; then
-    printf '\nsync:\n    remote: "%s"\n' "$want" >>"$cfg"
-  fi
-}
-
 step "preflight"
 for bin in git swamp bd; do
   command -v "$bin" >/dev/null 2>&1 || die "'$bin' not found on PATH"
 done
 say "  swamp  $(command -v swamp)"
-say "  bd     $(command -v bd) ($(bd version 2>/dev/null | head -1))"
+say "  bd     $(command -v bd)"
 say "  tools  ${TOOLS[*]}"
 
 # ---------------------------------------------------------------- 1. git repo
@@ -188,11 +150,44 @@ if git rev-parse --show-toplevel >/dev/null 2>&1; then
   say "  already a repo: $repo_root"
 elif [[ "$DO_GIT" -eq 1 ]]; then
   repo_root="$PWD"
-  run git init -b main
+  need_git=1
 else
   die "not a git repository and --no-git was given"
 fi
-cd "$repo_root"
+[[ "$PWD" -ef "$repo_root" ]] || die "run at the project root, not a subdirectory"
+[[ ! -L .beads && ! -L .gitignore && ! -L CLAUDE.md && ! -L "$AGENTS_FILE" ]] || die "review linked setup files first"
+[[ -z "${BEADS_DIR:-}${BEADS_DB:-}${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}" ]] || die "unset repository overrides"
+
+# Even 'bd ready' can create an empty store here, masking the remote history.
+if [[ -f .beads/config.yaml ]]; then
+  # Recognize the standard tracked sync block. Never echo or rewrite remote URLs.
+  current="$(awk '/^sync:[[:space:]]*$/ {f=1; next} /^[^[:space:]]/ {f=0}
+    f && /^[[:space:]]+remote:/ {sub(/^[[:space:]]*remote:[[:space:]]*"?/, ""); sub(/"?[[:space:]]*$/, ""); print}' .beads/config.yaml)"
+  if [[ -n "$current" ]]; then
+    origin="$(git remote get-url origin 2>/dev/null || true)"
+    [[ -n "$origin" && "${current%.git}" == "git+${origin%.git}" ]] || die "sync.remote differs from origin; review before setup"
+  fi
+fi
+new_db=0
+if [[ ! -e .beads && ! -e .dolt ]]; then
+  new_db=1
+  say "  bd init may commit existing AGENTS.md and .gitignore; review them first"
+  if [[ $DRY_RUN == 0 ]]; then
+    [[ $ALLOW_COMMIT == 1 ]] || die "review the plan and pass --allow-commit to authorize bd init"
+    if [[ ${need_git:-0} == 0 ]]; then
+      git diff --cached --quiet -- || die "review and clear the index before initialization"
+    fi
+  fi
+elif [[ ! -f .beads/metadata.json || ( ! -d .beads/embeddeddolt && ! -d .beads/dolt ) ]]; then
+  die "missing local database: verify sync.remote against origin; for a genuine clone run bd bootstrap before setup"
+elif [[ $DRY_RUN == 0 ]]; then
+  prefix="$(bd config get issue_prefix)" || die "cannot verify local Beads database"
+  [[ -n "$prefix" && "$prefix" != *"not set"* ]] || die "empty Beads store; recover history before setup"
+fi
+if [[ ${need_git:-0} == 1 ]]; then run git init -b main; fi
+for d in .codex .cursor; do
+  if [[ -e "$d" || -L "$d" ]]; then KEEP_CLI=1; fi
+done
 
 # -------------------------------------------------------------- 2. AGENTS.md
 step "$AGENTS_FILE (single source of truth)"
@@ -293,19 +288,15 @@ fi
 
 # ---------------------------------------------------------------------- 5. bd
 step "beads repository"
-bd_init_args=(--agents-file "$AGENTS_FILE" --agents-profile minimal)
-bd_init_help="$(bd init --help 2>&1 || true)"
-[[ "$bd_init_help" == *"--non-interactive"* ]] && bd_init_args+=(--non-interactive)
-reconcile_beads_sync
-
-# A git clone carries .beads/ (config, hooks, metadata) but NOT the Dolt
-# database — the directory existing proves nothing. Probe the database itself.
-if bd ready --json >/dev/null 2>&1; then
-  say "  database present — not re-running bd init"
-  run bd setup "$(has_tool claude && printf claude || printf '%s' "${TOOLS[0]}")"
+if [[ $new_db == 1 ]]; then
+  run bd init --agents-file "$AGENTS_FILE" --agents-profile minimal --non-interactive
 else
-  say "  no beads database in this checkout (fresh clone?) — initializing"
-  run bd init "${bd_init_args[@]}"
+  say "  local store detected — not re-running bd init"
+  if ! has_tool claude && grep -q 'BEGIN BEADS INTEGRATION' "$AGENTS_FILE" 2>/dev/null; then
+    say "  canonical block present — skip duplicate CLI enrollment"
+  else
+    run bd setup "$(has_tool claude && printf claude || printf '%s' "${TOOLS[0]}")"
+  fi
 fi
 # bd recommends 0700 on .beads; git does not preserve directory modes.
 if [[ -d .beads && "$(stat -c '%a' .beads 2>/dev/null || stat -f '%Lp' .beads)" != "700" ]]; then
@@ -324,7 +315,7 @@ if [[ "$foreign" -gt 0 ]]; then
   if [[ "$DRY_RUN" -eq 1 ]]; then
     say "  [dry-run] would strip them (backup: $AGENTS_FILE.pre-setup.bak)"
   else
-    cp -f "$AGENTS_FILE" "$AGENTS_FILE.pre-setup.bak"
+    [[ -e "$AGENTS_FILE.pre-setup.bak" ]] || cp -n "$AGENTS_FILE" "$AGENTS_FILE.pre-setup.bak"
     tmp="$(mktemp "$AGENTS_FILE.XXXXXX")"
     awk '
       /<!-- BEGIN BEADS .* SETUP/ {skip=1; next}
@@ -367,7 +358,9 @@ fi
 
 # ----------------------------------------------------------------- 8. profile
 step "git authority profile"
-run bd config set agent.profile "$PROFILE"
+if [[ $DRY_RUN == 1 || $new_db == 1 ]] || [[ "$(bd config get agent.profile)" != "$PROFILE" ]]; then
+  run bd config set agent.profile "$PROFILE"
+fi
 
 # ------------------------------------------------------------- 9. audit hooks
 step "swamp audit hooks"
@@ -464,7 +457,7 @@ case " ${TOOLS[*]} " in
   *)
     say "  audit   : not collected (swamp: unsupported for ${TOOLS[*]})" ;;
 esac
-if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
+if [[ -n "$(git --no-optional-locks status --porcelain 2>/dev/null)" ]]; then
   say ""
   say "  working tree has changes from the setup (normalization of generated"
   say "  blocks). Commit them so the next clone starts clean:"

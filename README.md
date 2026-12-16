@@ -50,6 +50,9 @@ models/ workflows/ vaults/ grants/      swamp definitions (YAML, committed)
 
 ## Quickstart
 
+On a fresh clone, [restore Beads first](#fresh-clone-of-this-repo), before
+running even `bd prime` or `bd ready`.
+
 ```bash
 # 1. task tracking
 bd prime                 # agent context: workflow + memories
@@ -87,33 +90,41 @@ Full text: the top of `AGENTS.md`. Rationale: `docs/coexistence.md`.
 mkdir my-project && cd my-project
 cp -r /path/to/swamp-beads-starter/{AGENTS.md,docs,scripts,prompts,plans,tasks,.gitignore} .
 # CLAUDE.md is deliberately NOT copied: setup-swamp-beads.sh creates it as @AGENTS.md
-scripts/setup-swamp-beads.sh                  # git init, include, swamp, bd, profile, hooks, verify
+scripts/setup-swamp-beads.sh --dry-run
+# Review AGENTS.md and .gitignore: bd init can commit both and generated tool files.
+scripts/setup-swamp-beads.sh --allow-commit
 ```
 
 Then edit the contract section of `AGENTS.md` to your project.
 
 ### Fresh clone of this repo
 
+Verify that the tracked `sync.remote` in `.beads/config.yaml` corresponds to
+your trusted Git origin. Only for a genuine clone with matching history:
+
 ```bash
+bd bootstrap --dry-run       # expect clone from the intended remote
+bd bootstrap                 # download the existing issue history
+bd config get issue_prefix   # expect a project prefix, not "(not set)"
+scripts/setup-swamp-beads.sh --dry-run
 scripts/setup-swamp-beads.sh
 ```
 
-A clone carries `.beads/` config, hooks and metadata but **not** the Dolt
-database, so `setup-swamp-beads.sh` probes `bd ready` rather than trusting the directory, and
-runs `bd init` when the database is missing — which bootstraps the issue history
-from the git remote (`refs/dolt/data`) in a few seconds. `bd ready` then lists the
-two example beads.
+Tracked metadata is not a database. With bd 1.4, running `bd ready` too
+early can create an empty store that masks remote history. If bootstrap
+reports an existing store but the prefix is missing, stop and preserve
+the local store before attempting recovery. Never force reinitialization.
 
-**A repo derived from this template must not inherit this project's issues.**
-`.beads/config.yaml` is tracked and can carry `sync.remote` pointing at the source
-repo, and `bd init` will bootstrap from it. `setup-swamp-beads.sh` therefore reconciles that
-line with *your* `origin` before bd runs: repoint when it differs, drop it when
-there is no origin at all. A derived repo starts with an empty backlog.
+For a **derived project**, do not bootstrap the template's history. Use
+the new-repo copy list above without `.beads/`. Setup stops on a mismatched
+standard sync block rather than rewriting it or printing URLs.
 
 ### Existing repo (retrofit)
 
 ```bash
-cp -r /path/to/swamp-beads-starter/{scripts,docs,prompts,plans,tasks,AGENTS.md} .
+cp -rn /path/to/swamp-beads-starter/{scripts,docs,prompts,plans,tasks,AGENTS.md} .
+scripts/setup-swamp-beads.sh --dry-run
+# Only for first initialization, add --allow-commit after reviewing files.
 scripts/setup-swamp-beads.sh --profile conservative
 ```
 
@@ -122,6 +133,34 @@ existing `swamp`/`bd` install alone (no re-init, no upgrade unless `--upgrade`),
 reduces a fat `CLAUDE.md` to the include (backup: `CLAUDE.md.pre-setup.bak`),
 strips duplicate `BEADS * SETUP` blocks out of `AGENTS.md` (backup:
 `AGENTS.md.pre-setup.bak`), and re-runs the verification.
+
+### PowerShell and read-only inspection
+
+PowerShell 7.2+ uses the same setup script via Bash (Git for Windows,
+not WSL; use `-BashPath` if needed). The launcher defaults to a preview
+and the conservative profile. Choose the intended profile explicitly when
+applying to an existing project. Run only against trusted project roots.
+
+```powershell
+./scripts/setup-swamp-beads.ps1 -Target C:\work\sample
+# New project only, after reviewing the implicit commit:
+./scripts/setup-swamp-beads.ps1 -Target C:\work\sample -Apply -AllowCommit
+```
+
+From an initialized starter checkout, inspect a separate directory without
+invoking Beads there. Swamp records the input path and report locally.
+The inspection checks file markers and literal ignore rules, not database
+health or effective ignore precedence. Resolve conflicts before applying.
+
+```bash
+swamp workflow validate inspect-bootstrap
+swamp workflow run inspect-bootstrap --input "target=/absolute/path/to/sample"
+swamp data query 'behavior("bootstrap-inspection") && name == "inspection"' --select content
+```
+
+Run `./tests/bootstrap.ps1` with PowerShell for disposable preview and refusal
+checks. Add `-AllowDisposableCommit` only to authorize real local initialization
+and a repeat pass in the temporary folder. Fixtures are retained for inspection.
 
 ### What `scripts/setup-swamp-beads.sh` does, in order
 
@@ -133,10 +172,11 @@ strips duplicate `BEADS * SETUP` blocks out of `AGENTS.md` (backup:
    `AGENTS.md`). On an already-initialized repo it **skips** `swamp repo
    upgrade` unless you pass `--upgrade`, because upgrade bumps `upgradedAt` in
    the tracked `.swamp.yaml` and would dirty your tree every run.
-5. `bd init` (or `bd setup` when already initialized); beads' block lands in
+5. `bd init` (skip redundant `bd setup` with a canonical block and no Claude enrollment); beads' block lands in
    `AGENTS.md`.
 6. Strips duplicate `BEADS * SETUP` blocks that `bd init` adds for every CLI it
-   detects, and removes the `.codex/` / `.cursor/` enrolments it generated.
+   detects, and removes generated `.codex/` / `.cursor/` enrolments
+   only when neither directory existed before setup.
 7. `bd config set agent.profile <profile>`.
 8. Audit hooks: with the default codex target swamp installs none (and reports
    `supported: false`); if claude is enrolled, they are disabled unless
@@ -214,8 +254,8 @@ MIT — see [LICENSE](LICENSE). Copy the layout into your own project freely; th
   per-command trail. Fields differ from the claude target; see
   `docs/audit-hook.md`.
 - If you derive a repo from this template, `.beads/config.yaml` arrives with
-  `sync.remote` pointing here; `scripts/setup-swamp-beads.sh` fixes it, but if you skip the
-  script, `bd init` will import this project's example issues.
+  `sync.remote` pointing here; review it before any Beads
+  command or you may import the original issue history.
 - **Audit hooks are expensive**: ~200 ms and ~127 MiB per Bash call, from a 292 MB
   binary (measured; issue [#1](https://github.com/maphew/swamp-beads-starter/issues/1),
   bead `swamp-beads-starter-4co`). That is why they are off here.
